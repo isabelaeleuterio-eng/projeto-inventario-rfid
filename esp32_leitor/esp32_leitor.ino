@@ -84,7 +84,7 @@ const bool TRAVA_ATIVA_LOW = false;
 
 
 
-const unsigned long TEMPO_TRAVA_PADRAO = 20000;
+const unsigned long TEMPO_TRAVA_PADRAO = 0;
 
 bool travaAtiva = false;
 
