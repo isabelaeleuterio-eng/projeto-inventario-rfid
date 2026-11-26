@@ -34,14 +34,12 @@ app.use(express.static(SITE_DIR, { maxAge: 0 }));
 /* ============================================================
  * FLUXO (leitor único, sem box)
  *
- * RETIRADA  : tag pessoal -> seleção no site -> abre a caixa -> tag do item confirma.
- * REABERTURA: após o tempo de abertura/espera, exige novamente a tag do mesmo funcionário.
- * DEVOLUÇÃO : tag pessoal -> tag do equipamento -> valida e abre a caixa.
- * O empréstimo só é gravado após a tag correta do item na retirada. Cada etapa de leitura de tag tem prazo de 20 segundos.
+ * RETIRADA  : tag pessoal -> seleção no site -> abre a caixa sem limite -> tag do item confirma e fecha.
+ * DEVOLUÇÃO : tag pessoal -> tag do equipamento -> valida e abre a caixa por 20 segundos.
+ * O empréstimo só é gravado após a tag correta do item na retirada.
  * ============================================================ */
 const TEMPO_FLUXO_MS = 20000;            // prazo de 20 s para concluir cada etapa que aguarda uma tag
-const TEMPO_TAG_MS = 20000;               // prazo para apresentar a próxima tag
-const TEMPO_ABERTURA_MS = 20000;          // tempo físico de liberação da trava (20 segundos)
+const TEMPO_ABERTURA_MS = 20000;         // abertura padrão de 20 s para devolução
 const EXIGIR_MESMO_FUNCIONARIO = true;   // só quem retirou pode devolver
 
 let esp32 = { conectado: false, ultimoContato: null, ip: null };
@@ -112,54 +110,37 @@ function publicar(d) {
         equipamentoRecebido: d.equipamentoRecebido || null,
         equipamentoEsperado: d.equipamentoEsperado || null,
         abrir: d.abrir === true,
+        fechar: d.fechar === true,
         momento: Date.now()
     };
-    if (rfidEvent.abrir === true) {
+
+    if (rfidEvent.abrir || rfidEvent.fechar) {
         comandoTravaPendente = {
             id: proximoIdComandoTrava++,
-            tipo: "liberar_caixa",
-            tempo_liberacao_ms: TEMPO_ABERTURA_MS,
+            tipo: rfidEvent.fechar ? "travar_caixa" : "liberar_caixa",
+            tempo_liberacao_ms: rfidEvent.fechar ? 0 : (Number.isFinite(d.tempo_liberacao_ms) ? d.tempo_liberacao_ms : TEMPO_ABERTURA_MS),
             criado_em: Date.now(),
             evento_id: rfidEvent.id
         };
-        console.log(`COMANDO DE ABERTURA ENFILEIRADO: ${comandoTravaPendente.id}`);
+        console.log(`COMANDO ${comandoTravaPendente.tipo.toUpperCase()} ENFILEIRADO: ${comandoTravaPendente.id}`);
     }
+
     return rfidEvent;
 }
 
 function limparFluxo() { fluxo = fluxoVazio(); }
 
 function expirar() {
-    if (fluxo.modo === "aguardando_tag_item" && fluxo.reautenticarEm && Date.now() >= fluxo.reautenticarEm) {
-        fluxo.modo = "aguardando_reconfirmacao_retirada";
-        fluxo.expiraEm = 0;
-        fluxo.reautenticarEm = 0;
-        publicar({
-            tipo: "retirada_pendente_reautenticacao",
-            modo: fluxo.modo,
-            funcionario: resumoFunc(fluxo.funcionario),
-            equipamento: resumoEquip(fluxo.equipamento),
-            mensagem: "O prazo de 20 segundos para apresentar a tag terminou. Aproxime novamente a tag pessoal do mesmo funcionário para reabrir a caixa."
-        });
-    }
-    if (fluxo.expiraEm && Date.now() > fluxo.expiraEm) {
-        if (fluxo.modo === "aguardando_tag_item") {
-            // Não apaga a retirada: exige nova identificação pessoal para reabrir.
-            fluxo.modo = "aguardando_reconfirmacao_retirada";
-            fluxo.expiraEm = 0;
-            publicar({
-                tipo: "retirada_pendente_reautenticacao",
-                modo: fluxo.modo,
-                funcionario: resumoFunc(fluxo.funcionario),
-                equipamento: resumoEquip(fluxo.equipamento),
-                mensagem: "O prazo de 20 segundos para apresentar a tag terminou. Aproxime novamente a tag pessoal do mesmo funcionário para reabrir a caixa."
-            });
-        } else if (fluxo.modo !== "aguardando_reconfirmacao_retirada") {
-            const tinha = fluxo.modo !== "idle";
-            limparFluxo();
-            if (tinha) publicar({ tipo: "fluxo_expirado", modo: "idle", mensagem: "A operação expirou por inatividade." });
+    // Na retirada selecionada, a caixa permanece aberta até ler a tag do objeto.
+    // As demais etapas continuam respeitando o prazo normal do fluxo.
+    if (fluxo.modo !== "aguardando_tag_item" && fluxo.expiraEm && Date.now() > fluxo.expiraEm) {
+        const tinhaOperacao = fluxo.modo !== "idle";
+        limparFluxo();
+        if (tinhaOperacao) {
+            publicar({ tipo: "fluxo_expirado", modo: "idle", mensagem: "A operação expirou por inatividade." });
         }
     }
+
     if (cadastroRFID.expiraEm && Date.now() > cadastroRFID.expiraEm) {
         cadastroRFID = { ativo: false, tipo: null, expiraEm: 0 };
     }
@@ -307,10 +288,7 @@ app.post("/api/esp32/comando/confirmar", (req, res) => {
     esp32.ultimoContato = agora();
     if (comandoConfirmado.tipo === "liberar_caixa") {
         // O ESP32 confirma depois de acionar a saída física da trava.
-        travaAbertaAte = Date.now() + TEMPO_ABERTURA_MS;
-        if (fluxo.modo === "aguardando_tag_item") {
-            fluxo.reautenticarEm = Date.now() + TEMPO_TAG_MS;
-        }
+        travaAbertaAte = comandoConfirmado.tempo_liberacao_ms > 0 ? Date.now() + comandoConfirmado.tempo_liberacao_ms : 0;
     } else if (comandoConfirmado.tipo === "travar_caixa") {
         travaAbertaAte = 0;
     }
@@ -351,37 +329,6 @@ app.post("/api/esp32/rfid", async (req, res) => {
             }
 
             const ev = publicar({ uid: u, tipo: "cadastro_tag", modo: "cadastro", mensagem: "Tag lida com sucesso. UID preenchido." });
-            return res.json({ sucesso: true, ...ev });
-        }
-
-        /* ---------- RETIRADA PENDENTE: reautenticar para reabrir ---------- */
-        if (fluxo.modo === "aguardando_reconfirmacao_retirada") {
-            const identificacao = await verificarUID(u);
-            if (!identificacao.encontrado || identificacao.categoria !== "funcionario") {
-                const ev = publicar({
-                    uid: u, tipo: "funcionario_incorreto",
-                    mensagem: "Para reabrir a caixa, aproxime novamente a tag pessoal do funcionário que iniciou esta retirada."
-                });
-                return res.status(403).json({ sucesso: false, ...ev });
-            }
-            if (Number(identificacao.registro.id) !== Number(fluxo.funcionario?.id)) {
-                const ev = publicar({
-                    uid: u, tipo: "funcionario_incorreto",
-                    mensagem: "Esta retirada pertence a outro funcionário. Somente a tag pessoal de quem iniciou a operação pode reabrir a caixa."
-                });
-                return res.status(403).json({ sucesso: false, ...ev });
-            }
-            fluxo.modo = "aguardando_tag_item";
-            fluxo.expiraEm = 0;
-            fluxo.reautenticarEm = 0;
-            const ev = publicar({
-                uid: u, tipo: "retirada_reaberta",
-                modo: fluxo.modo,
-                mensagem: `Identidade confirmada, ${fluxo.funcionario.nome}. A trava ficará liberada por 20 segundos e você terá 20 segundos para passar a tag de "${fluxo.equipamento.nome}" e confirmar a retirada.`,
-                funcionario: resumoFunc(fluxo.funcionario),
-                equipamento: resumoEquip(fluxo.equipamento),
-                abrir: true
-            });
             return res.json({ sucesso: true, ...ev });
         }
 
@@ -455,9 +402,10 @@ app.post("/api/esp32/rfid", async (req, res) => {
             limparFluxo();
             const ev = publicar({
                 uid: u, tipo: "retirada_concluida", modo: "idle",
-                mensagem: `${equipamento.nome} está EMPRESTADO para ${funcionario.nome}.`,
+                mensagem: `${equipamento.nome} está EMPRESTADO para ${funcionario.nome}. A tag foi confirmada e a trava será fechada.`,
                 funcionario: resumoFunc(funcionario),
-                equipamento: resumoEquip(equipamento)
+                equipamento: resumoEquip(equipamento),
+                fechar: true
             });
             return res.status(201).json({ sucesso: true, ...ev, emprestimo: ins.data });
         }
@@ -680,10 +628,11 @@ app.post("/api/rfid/selecionar", async (req, res) => {
 
         const ev = publicar({
             tipo: "equipamento_selecionado", modo: "aguardando_tag_item",
-            mensagem: `Trava liberada por 20 segundos. Você tem 20 segundos para passar a tag física de "${e.data.nome}" e confirmar o empréstimo.`,
+            mensagem: `Trava liberada. A porta permanecerá aberta até a leitura da tag física de "${e.data.nome}". Passe a tag do objeto no leitor para concluir a retirada e fechar a porta.`,
             funcionario: resumoFunc(f.data),
             equipamento: resumoEquip(e.data),
-            abrir: true
+            abrir: true,
+            tempo_liberacao_ms: 0
         });
 
         res.json({ sucesso: true, ...ev });

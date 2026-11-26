@@ -1,11 +1,11 @@
 VALIDACAO AUTOMATICA
-- server.js: node --check OK
+- server.js: node --check OK após a alteração do fluxo de retirada
 - JavaScript de SITE/index.html: node --check OK
 
 NAO TESTADO NESTE AMBIENTE
 - Supabase real / esquema real do banco
 - Render / reinicializacao do servidor
-- ESP32 / compilacao Arduino
+- ESP32 / compilação Arduino (não executada neste ambiente)
 - RC522 / tags fisicas
 - Rele / polaridade / tranca de 12 V
 

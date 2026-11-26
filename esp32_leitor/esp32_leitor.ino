@@ -25,7 +25,7 @@
   5. Servidor decide retirada/devolução.
   6. Servidor cria comando para a trava quando necessário.
   7. ESP32 consulta o comando.
-  8. GPIO 4 libera a trava por 20 segundos.
+  8. Na retirada, GPIO 4 permanece liberado até a leitura correta da tag do objeto.
   9. ESP32 confirma o comando ao servidor.
 
   IMPORTANTE:
@@ -179,11 +179,8 @@ void travaNormal() {
 
 void liberarTrava(unsigned long tempoMs) {
 
-  if (tempoMs == 0) {
-
-    tempoMs =
-      TEMPO_TRAVA_PADRAO;
-  }
+  // tempoMs == 0 significa abertura sem limite de tempo.
+  // O servidor enviará travar_caixa quando a tag correta do objeto for lida.
 
 
   if (TRAVA_ATIVA_LOW) {
@@ -206,7 +203,7 @@ void liberarTrava(unsigned long tempoMs) {
   travaAtiva = true;
 
   travaDesligaEm =
-    millis() + tempoMs;
+    (tempoMs > 0) ? millis() + tempoMs : 0;
 
 
   Serial.println();
@@ -231,13 +228,12 @@ void liberarTrava(unsigned long tempoMs) {
     "Tempo: "
   );
 
-  Serial.print(
-    tempoMs
-  );
-
-  Serial.println(
-    " ms"
-  );
+  if (tempoMs == 0) {
+    Serial.println("Ate receber comando de fechamento");
+  } else {
+    Serial.print(tempoMs);
+    Serial.println(" ms");
+  }
 
   Serial.println(
     "=============================="
@@ -258,10 +254,8 @@ void atualizarTrava() {
 
 
   if (
-    (long)(
-      millis() -
-      travaDesligaEm
-    ) >= 0
+    travaDesligaEm > 0 &&
+    (long)(millis() - travaDesligaEm) >= 0
   ) {
 
     travaNormal();
@@ -1138,10 +1132,7 @@ void consultarComando() {
 
     } else {
 
-      if (tempo <= 0) {
-        tempo = TEMPO_TRAVA_PADRAO;
-      }
-
+      // tempo == 0: mantém a trava liberada até receber travar_caixa.
       liberarTrava(
         (unsigned long)tempo
       );
@@ -1220,7 +1211,7 @@ void setup() {
   );
 
   Serial.println(
-    " ABERTURA = 20 SEGUNDOS"
+    " ABERTURA ATE LER TAG DO OBJETO"
   );
 
   Serial.println(
