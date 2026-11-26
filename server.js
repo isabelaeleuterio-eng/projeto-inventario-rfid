@@ -35,7 +35,7 @@ app.use(express.static(SITE_DIR, { maxAge: 0 }));
  * FLUXO (leitor único, sem box)
  *
  * RETIRADA  : tag pessoal -> seleção no site -> abre a caixa sem limite -> tag do item confirma e fecha.
- * DEVOLUÇÃO : tag pessoal -> abre a caixa sem limite -> tag do equipamento confirma e fecha.
+ * DEVOLUÇÃO : tag pessoal -> tag do equipamento confirma a devolução -> abre por 20 s e fecha automaticamente.
  * O empréstimo só é gravado após a tag correta do item na retirada.
  * ============================================================ */
 const EXIGIR_MESMO_FUNCIONARIO = true;   // só quem retirou pode devolver
@@ -116,7 +116,7 @@ function publicar(d) {
         comandoTravaPendente = {
             id: proximoIdComandoTrava++,
             tipo: rfidEvent.fechar ? "travar_caixa" : "liberar_caixa",
-            tempo_liberacao_ms: 0, // zero = abertura mantida até comando explícito de fechamento
+            tempo_liberacao_ms: Math.max(0, Number(d.tempo_liberacao_ms) || 0), // 0 = sem temporizador; >0 = fechamento automático
             criado_em: Date.now(),
             evento_id: rfidEvent.id
         };
@@ -455,8 +455,8 @@ app.post("/api/esp32/rfid", async (req, res) => {
             limparFluxo();
             const ev = publicar({
                 uid: u, tipo: "devolucao_concluida", modo: "idle",
-                mensagem: `${equipamentoEsperado.nome} foi devolvido com sucesso.`,
-                funcionario: resumoFunc(funcionario), equipamento: resumoEquip(equipamentoEsperado), fechar: true
+                mensagem: `${equipamentoEsperado.nome} foi devolvido com sucesso. As duas tags foram confirmadas. A trava será liberada por 20 segundos para guardar o equipamento e fechará automaticamente.`,
+                funcionario: resumoFunc(funcionario), equipamento: resumoEquip(equipamentoEsperado), abrir: true, tempo_liberacao_ms: 20000
             });
             return res.json({ sucesso: true, ...ev, emprestimo: devolucao.data });
         }
@@ -479,8 +479,8 @@ app.post("/api/esp32/rfid", async (req, res) => {
                 fluxo = { modo: "aguardando_tag_equipamento_devolucao", funcionario, equipamento: rEquip.data, emprestimo: aberto, expiraEm: 0 };
                 const ev = publicar({
                     uid: u, tipo: "devolucao_pessoa_identificada", modo: fluxo.modo,
-                    mensagem: `Olá, ${funcionario.nome}. A trava foi liberada. Passe a tag de ${rEquip.data.nome} no leitor para concluir a devolução e fechar a porta.`,
-                    funcionario: resumoFunc(funcionario), equipamento: resumoEquip(rEquip.data), abrir: true, tempo_liberacao_ms: 0
+                    mensagem: `Olá, ${funcionario.nome}. Identificação confirmada. Agora passe a tag de ${rEquip.data.nome} para confirmar a devolução. Depois da segunda tag, a trava abrirá por 20 segundos para guardar o equipamento e fechará automaticamente.`,
+                    funcionario: resumoFunc(funcionario), equipamento: resumoEquip(rEquip.data), abrir: false
                 });
                 return res.json({ sucesso: true, ...ev });
             }

@@ -1,21 +1,12 @@
-VALIDACAO AUTOMATICA
-- server.js: node --check OK após a alteração do fluxo de retirada
-- JavaScript de SITE/index.html: node --check OK
+VALIDACAO AUTOMATICA DESTA ENTREGA
+- server.js: node --check OK.
+- Fluxo de devolução conferido no código: primeira tag pessoal não abre; segunda tag do equipamento correto conclui a devolução e envia abertura de 20.000 ms.
+- Firmware: atualizarTrava() é chamado no início de cada loop, portanto o fechamento temporizado é verificado mesmo sem novas tags.
 
 NAO TESTADO NESTE AMBIENTE
-- Supabase real / esquema real do banco
-- Render / reinicializacao do servidor
-- ESP32 / compilação Arduino (não executada neste ambiente; firmware alterado para fila FreeRTOS e tarefa de rede)
-- RC522 / tags fisicas
-- Rele / polaridade / tranca de 12 V
+- Compilação Arduino/ESP32 (Arduino CLI não disponível nesta sessão).
+- Supabase real, Render, RC522, tags físicas, relé e fechadura.
+- Duração física exata de 20 segundos e polaridade da trava.
 
-LIMITACOES CONHECIDAS
-- Estado do fluxo e fila de comando em memoria; reinicio do Render pode perder operacao pendente.
-- Rotas ainda precisam de autenticacao/autorizacao antes de producao.
-- Firmware usa TLS sem validacao do certificado (client.setInsecure()).
-- Cancelamento administrativo autenticado de retirada pendente ainda nao foi implementado.
-
-ALTERACAO DESTA ENTREGA
-- Leitura RC522 separada das requisições HTTP por fila FreeRTOS (10 UIDs) e tarefa de rede dedicada.
-- Loop principal não executa HTTP, conexão Wi-Fi, ping nem consulta de comandos.
-- Não foi possível compilar/gravar o firmware neste ambiente; validar na Arduino IDE e testar com hardware real.
+OBSERVAÇÃO
+A retirada permanece inalterada: tag pessoal, seleção no site, abertura sem limite e tag correta do equipamento para concluir e fechar. A devolução agora exige tag pessoal + tag correta do equipamento antes de abrir por 20 segundos.

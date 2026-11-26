@@ -97,7 +97,7 @@ const bool TRAVA_ATIVA_LOW = false;
 
 
 
-const unsigned long TEMPO_TRAVA_PADRAO = 0;
+const unsigned long TEMPO_TRAVA_PADRAO = 20000; // 20 segundos para abertura temporizada após devolução
 
 bool travaAtiva = false;
 
@@ -198,8 +198,8 @@ void travaNormal() {
 
 void liberarTrava(unsigned long tempoMs) {
 
-  // tempoMs == 0 significa abertura sem limite de tempo.
-  // O servidor enviará travar_caixa quando a tag correta do objeto for lida.
+  // tempoMs == 0 significa abertura sem limite de tempo (retirada).
+  // tempoMs > 0 fecha automaticamente após o período (devolução).
 
 
   if (TRAVA_ATIVA_LOW) {
@@ -1459,6 +1459,10 @@ void setup() {
 // ============================================================
 
 void loop() {
+  // O temporizador da trava precisa ser atualizado em todas as voltas do loop,
+  // mesmo quando nenhuma tag estiver presente no leitor.
+  atualizarTrava();
+
   // Nenhuma chamada HTTP, espera de Wi-Fi ou consulta ao servidor aqui.
   // Assim, o RC522 continua sendo consultado mesmo quando o servidor demora.
   verificarRecuperarRC522();

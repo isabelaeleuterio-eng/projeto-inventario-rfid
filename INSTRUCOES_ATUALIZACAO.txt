@@ -18,13 +18,14 @@ RETIRADA
 7. Quando a tag correta do equipamento é lida, o servidor confirma o empréstimo no Supabase e envia o comando para fechar a trava.
 8. Tag de equipamento errada ou não cadastrada não conclui o empréstimo e não fecha a porta.
 
-DEVOLUÇÃO
+DEVOLUÇÃO (GUARDAR O EQUIPAMENTO)
 1. A pessoa aproxima a tag pessoal.
-2. O servidor identifica o funcionário e o equipamento emprestado a ele.
+2. O servidor identifica o funcionário e encontra o equipamento emprestado a ele. A trava NÃO abre ainda.
 3. A pessoa aproxima a tag física do equipamento.
-4. O servidor confere se é exatamente o equipamento emprestado.
-5. Após validar, o servidor atualiza o empréstimo e o status do equipamento e solicita a abertura por 20 segundos.
-6. Se a atualização do equipamento falhar, o servidor tenta reverter o registro da devolução para evitar divergência.
+4. O servidor confere se é exatamente o equipamento emprestado àquela pessoa.
+5. Somente depois de validar as DUAS tags, o servidor registra a devolução no banco e solicita a abertura da trava por 20 segundos.
+6. O ESP32 inicia a contagem dos 20 segundos quando aciona a trava. Ao terminar, fecha automaticamente, mesmo que nenhuma outra tag seja aproximada.
+7. Se a atualização do equipamento falhar, o servidor tenta reverter o registro da devolução para evitar divergência.
 
 CONFIGURACAO
 1. No Render, mantenha SUPABASE_URL e SUPABASE_SECRET_KEY configuradas.
@@ -54,9 +55,12 @@ TESTES OBRIGATORIOS ANTES DE USAR COM EQUIPAMENTOS
 - Confirmar que o empréstimo NÃO é gravado antes da leitura da tag física correta.
 - Testar tag de equipamento errada e não cadastrada.
 - Aguardar mais de 20 segundos e confirmar que a porta continua liberada, sem exigir nova tag pessoal.
-- Confirmar que a leitura da tag correta do objeto fecha a trava automaticamente.
+- Confirmar que a leitura da tag correta do objeto fecha a trava na retirada.
 - Confirmar que a tag correta conclui o empréstimo apenas uma vez.
-- Testar devolução com funcionário correto e tag de equipamento correta.
+- Testar devolução: após a tag pessoal, a trava deve continuar fechada aguardando a tag do equipamento.
+- Confirmar que tag de equipamento incorreta não abre a trava nem registra devolução.
+- Confirmar que somente após a tag pessoal + tag correta do equipamento a trava abre por 20 segundos.
+- Confirmar fechamento automático após 20 segundos, sem depender de nova tag ou de comando do servidor.
 - Testar falha de rede, indisponibilidade do Supabase e reinício do ESP32.
 - Testar a polaridade do relé sem conectar a tranca inicialmente.
 
@@ -85,3 +89,11 @@ ATUALIZACAO DO ESP32
 
 OBSERVACAO
 A fila suporta até 10 leituras aguardando envio. Se ficar cheia, o Monitor Serial mostrará um aviso e aquela leitura não será enfileirada. A comunicação HTTP continua sequencial em uma tarefa separada; esta alteração evita que ela bloqueie a leitura física, mas não torna o envio HTTP simultâneo.
+
+
+CORREÇÃO DO FLUXO DE DEVOLUÇÃO (ESTA VERSÃO)
+- Na devolução, a primeira tag (pessoal) apenas identifica o funcionário e localiza o empréstimo em aberto; não envia comando de abertura.
+- A segunda tag deve ser a do equipamento que está emprestado àquele funcionário.
+- Após validar as duas tags e gravar a devolução, o servidor envia liberar_caixa com tempo_liberacao_ms=20000.
+- O firmware chama atualizarTrava() continuamente no loop principal, inclusive quando não há cartões presentes, para garantir o fechamento automático local após 20 segundos.
+- A retirada permanece com o comportamento anterior: seleção no site abre sem limite e a tag do objeto conclui a retirada e fecha a trava.
