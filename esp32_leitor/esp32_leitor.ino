@@ -21,10 +21,10 @@
   1. ESP32 conecta no Wi-Fi.
   2. ESP32 avisa o servidor que está online.
   3. RC522 lê a tag.
-  4. ESP32 envia o UID para o servidor.
+  4. ESP32 coloca o UID em uma fila e a tarefa de rede envia ao servidor.
   5. Servidor decide retirada/devolução.
   6. Servidor cria comando para a trava quando necessário.
-  7. ESP32 consulta o comando.
+  7. Tarefa de rede consulta o comando sem bloquear a leitura RFID.
   8. Na retirada, GPIO 4 permanece liberado até a leitura correta da tag do objeto.
   9. ESP32 confirma o comando ao servidor.
 
@@ -40,6 +40,19 @@
 #include <MFRC522.h>
 
 #include "segredos.h"
+
+// A leitura RFID roda no loop principal. Toda comunicação HTTP fica
+// em uma tarefa separada para que a espera do servidor não bloqueie o RC522.
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "freertos/queue.h"
+
+struct MensagemRFID {
+  char uid[24];
+};
+
+QueueHandle_t filaRFID = nullptr;
+TaskHandle_t tarefaRedeHandle = nullptr;
 
 
 // ============================================================
@@ -1182,6 +1195,54 @@ void consultarComando() {
 
 
 // ============================================================
+// TAREFA DE REDE (SEPARADA DA LEITURA RFID)
+// ============================================================
+
+void tarefaRede(void* parametro) {
+  (void)parametro;
+
+  unsigned long ultimaConsulta = 0;
+  bool onlineAvisado = false;
+
+  for (;;) {
+    // Reconecta e avisa o servidor sem bloquear o loop que lê as tags.
+    if (WiFi.status() != WL_CONNECTED) {
+      onlineAvisado = false;
+      if (conectarWiFi()) {
+        avisarOnline();
+        onlineAvisado = true;
+      }
+    } else if (!onlineAvisado) {
+      avisarOnline();
+      onlineAvisado = true;
+    }
+
+    // Processa uma tag pendente. Mesmo que HTTP demore, o RC522 continua
+    // lendo e colocando novas tags na fila no loop principal.
+    MensagemRFID mensagem;
+    if (filaRFID != nullptr && xQueueReceive(filaRFID, &mensagem, 0) == pdTRUE) {
+      enviarRFID(String(mensagem.uid));
+    }
+
+    // Consulta comandos da trava em paralelo à leitura RFID.
+    if (WiFi.status() == WL_CONNECTED &&
+        millis() - ultimaConsulta >= INTERVALO_COMANDO) {
+      ultimaConsulta = millis();
+      consultarComando();
+    }
+
+    // Ping periódico do servidor.
+    if (WiFi.status() == WL_CONNECTED &&
+        millis() - ultimoPing >= INTERVALO_PING) {
+      avisarOnline();
+    }
+
+    vTaskDelay(pdMS_TO_TICKS(10));
+  }
+}
+
+
+// ============================================================
 // SETUP
 // ============================================================
 
@@ -1299,219 +1360,93 @@ void setup() {
 
 
   // ==========================================================
-  // WI-FI
+  // FILA RFID E TAREFA DE REDE
   // ==========================================================
 
-  conectarWiFi();
+  filaRFID = xQueueCreate(10, sizeof(MensagemRFID));
+  if (filaRFID == nullptr) {
+    Serial.println("ERRO: nao foi possivel criar a fila RFID.");
+  } else {
+    BaseType_t criada = xTaskCreatePinnedToCore(
+      tarefaRede,
+      "TarefaRedeHTTP",
+      12288,
+      nullptr,
+      1,
+      &tarefaRedeHandle,
+      0
+    );
 
-
-  delay(500);
-
-
-  // ==========================================================
-  // SERVIDOR
-  // ==========================================================
-
-  if (
-    WiFi.status() == WL_CONNECTED
-  ) {
-
-    avisarOnline();
+    if (criada != pdPASS) {
+      Serial.println("ERRO: nao foi possivel iniciar a tarefa de rede.");
+    }
   }
 
-
   Serial.println();
-
-  Serial.println(
-    "SISTEMA PRONTO."
-  );
-
-  Serial.println(
-    "Aproxime uma tag..."
-  );
+  Serial.println("SISTEMA PRONTO.");
+  Serial.println("Leitura RFID independente da comunicacao HTTP.");
+  Serial.println("Aproxime uma tag...");
 }
 
 
 // ============================================================
-// LOOP
+// LOOP PRINCIPAL - PRIORIDADE TOTAL PARA O RC522
 // ============================================================
 
 void loop() {
+  // Nenhuma chamada HTTP, espera de Wi-Fi ou consulta ao servidor aqui.
+  // Assim, o RC522 continua sendo consultado mesmo quando o servidor demora.
 
-  // ----------------------------------------------------------
-  // ATUALIZAR TRAVA
-  // ----------------------------------------------------------
-
-  atualizarTrava();
-
-
-  // ----------------------------------------------------------
-  // WI-FI
-  // ----------------------------------------------------------
-
-  if (
-    WiFi.status() != WL_CONNECTED
-  ) {
-
-    Serial.println();
-
-    Serial.println(
-      "Wi-Fi desconectado."
-    );
-
-    if (
-      conectarWiFi()
-    ) {
-
-      avisarOnline();
-    }
-
-
-    delay(500);
-  }
-
-
-  // ----------------------------------------------------------
-  // PING
-  // ----------------------------------------------------------
-
-  if (
-    WiFi.status() == WL_CONNECTED
-    &&
-    millis() -
-    ultimoPing
-    >
-    INTERVALO_PING
-  ) {
-
-    avisarOnline();
-  }
-
-
-  // ----------------------------------------------------------
-  // CONSULTAR COMANDO DA TRAVA
-  // ----------------------------------------------------------
-
-  if (
-    WiFi.status() == WL_CONNECTED
-    &&
-    millis() -
-    ultimaConsultaComando
-    >=
-    INTERVALO_COMANDO
-  ) {
-
-    ultimaConsultaComando =
-      millis();
-
-
-    consultarComando();
-  }
-
-
-  // ----------------------------------------------------------
-  // RFID
-  // ----------------------------------------------------------
-
-  if (
-    !rfid.PICC_IsNewCardPresent()
-  ) {
-    // Consulta o RC522 novamente no próximo ciclo, sem pausa artificial.
+  if (!rfid.PICC_IsNewCardPresent()) {
+    taskYIELD();
     return;
   }
 
-
-  if (
-    !rfid.PICC_ReadCardSerial()
-  ) {
+  if (!rfid.PICC_ReadCardSerial()) {
+    taskYIELD();
     return;
   }
 
+  String uid = uidParaString();
 
-  String uid =
-    uidParaString();
-
-
-  // ----------------------------------------------------------
-  // EVITAR DUPLICAÇÃO
-  // ----------------------------------------------------------
-
-  if (
-    uid == ultimoUID
-    &&
-    millis() -
-    ultimaLeitura
-    <
-    TEMPO_ANTI_DUPLICACAO
-  ) {
-
+  // Evita reenviar a mesma tag enquanto ela permanece sobre o leitor.
+  if (uid == ultimoUID &&
+      millis() - ultimaLeitura < TEMPO_ANTI_DUPLICACAO) {
     rfid.PICC_HaltA();
     rfid.PCD_StopCrypto1();
     return;
   }
 
-
-  ultimoUID =
-    uid;
-
-  ultimaLeitura =
-    millis();
-
-
-  // ----------------------------------------------------------
-  // MOSTRAR TAG
-  // ----------------------------------------------------------
+  ultimoUID = uid;
+  ultimaLeitura = millis();
 
   Serial.println();
+  Serial.println("==============================");
+  Serial.println("TAG DETECTADA");
+  Serial.print("UID: ");
+  Serial.println(uid);
+  Serial.print("Tamanho: ");
+  Serial.print(rfid.uid.size);
+  Serial.println(" bytes");
+  Serial.println("==============================");
 
-  Serial.println(
-    "=============================="
-  );
+  // Coloca a leitura na fila. O envio HTTP será feito pela tarefa de rede.
+  if (filaRFID != nullptr) {
+    MensagemRFID mensagem = {};
+    uid.toCharArray(mensagem.uid, sizeof(mensagem.uid));
 
-  Serial.println(
-    "TAG DETECTADA"
-  );
+    if (xQueueSend(filaRFID, &mensagem, 0) != pdTRUE) {
+      Serial.println("AVISO: fila RFID cheia; esta leitura nao foi enfileirada.");
+    } else {
+      Serial.println("Leitura colocada na fila para envio ao servidor.");
+    }
+  } else {
+    Serial.println("ERRO: fila RFID indisponivel.");
+  }
 
-  Serial.print(
-    "UID: "
-  );
-
-  Serial.println(
-    uid
-  );
-
-  Serial.print(
-    "Tamanho: "
-  );
-
-  Serial.print(
-    rfid.uid.size
-  );
-
-  Serial.println(
-    " bytes"
-  );
-
-  Serial.println(
-    "=============================="
-  );
-
-
-  // ----------------------------------------------------------
-  // ENVIAR AO SERVIDOR
-  // ----------------------------------------------------------
-
-  enviarRFID(uid);
-
-
-  // ----------------------------------------------------------
-  // ENCERRAR LEITURA RC522
-  // ----------------------------------------------------------
-
+  // Libera o cartão e encerra a transação SPI imediatamente.
   rfid.PICC_HaltA();
-
   rfid.PCD_StopCrypto1();
 
-
-  delay(5);
+  delay(2);
 }

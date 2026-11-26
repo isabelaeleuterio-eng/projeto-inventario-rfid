@@ -65,3 +65,23 @@ VALIDACAO DESTA ENTREGA
 - JavaScript embutido em SITE/index.html: validado com node --check.
 - Não foram executados testes reais com Supabase, Render, ESP32, leitor RFID, módulo de relé ou tranca física.
 - Não considere o projeto pronto para operação física/produção antes de executar os testes acima e resolver as limitações de persistência e autenticação.
+
+CORRECAO DE LEITURA RFID (IMPORTANTE)
+O firmware foi reorganizado para separar a leitura do RC522 da comunicacao HTTP:
+- O loop principal fica dedicado a verificar e ler tags.
+- Cada UID lido entra em uma fila local de 10 leituras.
+- Uma tarefa FreeRTOS separada envia os UIDs ao servidor, consulta comandos da trava e faz o ping.
+- Se o servidor ou o Wi-Fi demorar, a tarefa de rede pode aguardar sem parar o loop de leitura RFID.
+- O cartão é liberado no RC522 imediatamente após ser colocado na fila.
+
+ATUALIZACAO DO ESP32
+1. Abra esp32_leitor/esp32_leitor.ino na Arduino IDE.
+2. Mantenha o arquivo local esp32_leitor/segredos.h com as credenciais corretas.
+3. Grave o firmware atualizado no ESP32.
+4. Abra o Monitor Serial em 115200 baud.
+5. Ao iniciar, confira as mensagens "SISTEMA PRONTO" e "Leitura RFID independente da comunicacao HTTP".
+6. Aproxime uma tag pessoal e depois a tag do equipamento; confira no Monitor Serial se ambas aparecem como TAG DETECTADA.
+7. Repita o teste com o servidor lento/desconectado: a leitura deve continuar aparecendo no Monitor Serial, mesmo que o envio fique aguardando.
+
+OBSERVACAO
+A fila suporta até 10 leituras aguardando envio. Se ficar cheia, o Monitor Serial mostrará um aviso e aquela leitura não será enfileirada. A comunicação HTTP continua sequencial em uma tarefa separada; esta alteração evita que ela bloqueie a leitura física, mas não torna o envio HTTP simultâneo.

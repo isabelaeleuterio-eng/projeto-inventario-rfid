@@ -5,7 +5,7 @@ VALIDACAO AUTOMATICA
 NAO TESTADO NESTE AMBIENTE
 - Supabase real / esquema real do banco
 - Render / reinicializacao do servidor
-- ESP32 / compilação Arduino (não executada neste ambiente)
+- ESP32 / compilação Arduino (não executada neste ambiente; firmware alterado para fila FreeRTOS e tarefa de rede)
 - RC522 / tags fisicas
 - Rele / polaridade / tranca de 12 V
 
@@ -14,3 +14,8 @@ LIMITACOES CONHECIDAS
 - Rotas ainda precisam de autenticacao/autorizacao antes de producao.
 - Firmware usa TLS sem validacao do certificado (client.setInsecure()).
 - Cancelamento administrativo autenticado de retirada pendente ainda nao foi implementado.
+
+ALTERACAO DESTA ENTREGA
+- Leitura RC522 separada das requisições HTTP por fila FreeRTOS (10 UIDs) e tarefa de rede dedicada.
+- Loop principal não executa HTTP, conexão Wi-Fi, ping nem consulta de comandos.
+- Não foi possível compilar/gravar o firmware neste ambiente; validar na Arduino IDE e testar com hardware real.
