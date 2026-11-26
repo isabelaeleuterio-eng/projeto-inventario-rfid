@@ -19,3 +19,10 @@ ALTERACAO DESTA ENTREGA
 - Leitura RC522 separada das requisições HTTP por fila FreeRTOS (10 UIDs) e tarefa de rede dedicada.
 - Loop principal não executa HTTP, conexão Wi-Fi, ping nem consulta de comandos.
 - Não foi possível compilar/gravar o firmware neste ambiente; validar na Arduino IDE e testar com hardware real.
+
+
+ALTERACAO APLICADA NESTA VERSAO ATUAL
+- SPI do RC522 inicializado com os pinos VSPI explicitos do ESP32: SCK 18, MISO 19, MOSI 23 e SS 5.
+- Monitoramento periodico do VersionReg e TxControlReg.
+- Tres falhas consecutivas de comunicacao acionam reinicializacao do SPI/RC522, sem reiniciar a placa.
+- A recuperacao precisa ser validada na placa real; nao substitui verificacao de alimentacao, cabos e interferencia eletrica.
