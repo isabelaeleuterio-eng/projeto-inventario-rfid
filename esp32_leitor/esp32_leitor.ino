@@ -62,119 +62,7 @@ TaskHandle_t tarefaRedeHandle = nullptr;
 #define SS_PIN 5
 #define RST_PIN 22
 
-
 MFRC522 rfid(SS_PIN, RST_PIN);
-
-// Pinos SPI padrao do barramento VSPI do ESP32.
-const int RFID_SCK_PIN  = 18;
-const int RFID_MISO_PIN = 19;
-const int RFID_MOSI_PIN = 23;
-
-// Monitoramento do RC522: tres falhas consecutivas acionam recuperacao.
-unsigned long ultimaVerificacaoRC522 = 0;
-unsigned long ultimaRecuperacaoRC522 = 0;
-byte falhasConsecutivasRC522 = 0;
-const unsigned long INTERVALO_VERIFICACAO_RC522 = 2500;
-const unsigned long INTERVALO_TENTATIVA_RECUPERACAO = 5000;
-const byte LIMITE_FALHAS_RC522 = 3;
-
-
-// ============================================================
-// MONITORAMENTO E RECUPERACAO DO RC522
-// ============================================================
-
-bool versaoRC522Valida(byte versao) {
-  return versao != 0x00 && versao != 0xFF;
-}
-
-bool inicializarLeitorRFID(bool reiniciarSPI) {
-  Serial.println();
-  Serial.println("[RFID] Inicializando leitor RC522...");
-
-  if (reiniciarSPI) {
-    SPI.end();
-    delay(50);
-  }
-
-  // Pinos VSPI explicitos do ESP32: SCK 18, MISO 19, MOSI 23, SS 5.
-  SPI.begin(RFID_SCK_PIN, RFID_MISO_PIN, RFID_MOSI_PIN, SS_PIN);
-  delay(30);
-
-  rfid.PCD_Reset();
-  delay(50);
-  rfid.PCD_Init();
-  delay(50);
-  rfid.PCD_SetAntennaGain(MFRC522::RxGain_max);
-  rfid.PCD_AntennaOn();
-  delay(20);
-
-  byte versao = rfid.PCD_ReadRegister(MFRC522::VersionReg);
-  Serial.print("[RFID] Versao RC522: 0x");
-  Serial.println(versao, HEX);
-
-  if (!versaoRC522Valida(versao)) {
-    Serial.println("[RFID] ERRO: RC522 nao respondeu ao registrador de versao.");
-    return false;
-  }
-
-  byte antena = rfid.PCD_ReadRegister(MFRC522::TxControlReg);
-  if ((antena & 0x03) != 0x03) {
-    Serial.println("[RFID] Antena estava desligada. Reativando...");
-    rfid.PCD_AntennaOn();
-  }
-
-  Serial.println("[RFID] RC522 inicializado e antena ligada.");
-  return true;
-}
-
-void monitorarRC522() {
-  unsigned long agora = millis();
-
-  if (agora - ultimaVerificacaoRC522 < INTERVALO_VERIFICACAO_RC522) {
-    return;
-  }
-  ultimaVerificacaoRC522 = agora;
-
-  byte versao = rfid.PCD_ReadRegister(MFRC522::VersionReg);
-
-  if (versaoRC522Valida(versao)) {
-    falhasConsecutivasRC522 = 0;
-
-    byte antena = rfid.PCD_ReadRegister(MFRC522::TxControlReg);
-    if ((antena & 0x03) != 0x03) {
-      Serial.println("[RFID] Antena RF desligada; reativando.");
-      rfid.PCD_AntennaOn();
-    }
-    return;
-  }
-
-  if (falhasConsecutivasRC522 < 255) {
-    falhasConsecutivasRC522++;
-  }
-
-  Serial.print("[RFID] Falha de comunicacao com RC522: ");
-  Serial.print(falhasConsecutivasRC522);
-  Serial.print("/");
-  Serial.println(LIMITE_FALHAS_RC522);
-
-  if (falhasConsecutivasRC522 < LIMITE_FALHAS_RC522) {
-    return;
-  }
-
-  if (agora - ultimaRecuperacaoRC522 < INTERVALO_TENTATIVA_RECUPERACAO) {
-    return;
-  }
-
-  ultimaRecuperacaoRC522 = agora;
-  Serial.println("[RFID] Tentando recuperar o leitor sem reiniciar o ESP32...");
-
-  if (inicializarLeitorRFID(true)) {
-    falhasConsecutivasRC522 = 0;
-    Serial.println("[RFID] Recuperacao concluida. Leitor pronto para novas tags.");
-  } else {
-    Serial.println("[RFID] Recuperacao falhou. Nova tentativa sera feita depois.");
-  }
-}
 
 
 // ============================================================
@@ -234,6 +122,12 @@ String ultimoUID = "";
 unsigned long ultimaLeitura = 0;
 
 const unsigned long TEMPO_ANTI_DUPLICACAO = 1300;
+
+// Verificacao e recuperacao do RC522 sem reiniciar o ESP32.
+unsigned long ultimaVerificacaoRC522 = 0;
+const unsigned long INTERVALO_VERIFICACAO_RC522 = 2500;
+byte falhasConsecutivasRC522 = 0;
+const byte LIMITE_FALHAS_RC522 = 3;
 
 
 // ============================================================
@@ -388,6 +282,60 @@ void atualizarTrava() {
     Serial.println(
       "Trava voltou ao estado normal."
     );
+  }
+}
+
+
+// ============================================================
+// VERIFICAR E RECUPERAR RC522
+// ============================================================
+
+void verificarRecuperarRC522() {
+  if (millis() - ultimaVerificacaoRC522 < INTERVALO_VERIFICACAO_RC522) {
+    return;
+  }
+  ultimaVerificacaoRC522 = millis();
+
+  byte versao = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+
+  if (versao != 0x00 && versao != 0xFF) {
+    falhasConsecutivasRC522 = 0;
+    return;
+  }
+
+  falhasConsecutivasRC522++;
+  Serial.print("[RFID] Falha de comunicacao com RC522. Versao: 0x");
+  Serial.print(versao, HEX);
+  Serial.print(" | consecutivas: ");
+  Serial.println(falhasConsecutivasRC522);
+
+  if (falhasConsecutivasRC522 < LIMITE_FALHAS_RC522) {
+    return;
+  }
+
+  Serial.println("[RFID] Tentando recuperar RC522 sem reiniciar ESP32...");
+
+  // O SPI e usado pelo RC522 somente no loop principal. A tarefa HTTP
+  // nao acessa SPI, portanto a recuperacao fica restrita a este ponto.
+  SPI.end();
+  delay(20);
+  SPI.begin();
+  delay(20);
+
+  rfid.PCD_Init();
+  delay(50);
+  rfid.PCD_SetAntennaGain(MFRC522::RxGain_max);
+
+  byte versaoDepois = rfid.PCD_ReadRegister(MFRC522::VersionReg);
+  Serial.print("[RFID] Versao apos recuperacao: 0x");
+  Serial.println(versaoDepois, HEX);
+
+  if (versaoDepois != 0x00 && versaoDepois != 0xFF) {
+    Serial.println("[RFID] RC522 recuperado e pronto para novas tags.");
+    falhasConsecutivasRC522 = 0;
+  } else {
+    Serial.println("[RFID] RC522 ainda sem resposta. Nova tentativa sera feita depois.");
+    falhasConsecutivasRC522 = LIMITE_FALHAS_RC522 - 1;
   }
 }
 
@@ -1314,6 +1262,8 @@ void tarefaRede(void* parametro) {
   (void)parametro;
 
   unsigned long ultimaConsulta = 0;
+  unsigned long ultimaTentativaPing = 0;
+  const unsigned long INTERVALO_TENTATIVA_PING = 60000UL;
   bool onlineAvisado = false;
 
   for (;;) {
@@ -1345,7 +1295,10 @@ void tarefaRede(void* parametro) {
 
     // Ping periódico do servidor.
     if (WiFi.status() == WL_CONNECTED &&
-        millis() - ultimoPing >= INTERVALO_PING) {
+        millis() - ultimoPing >= INTERVALO_PING &&
+        millis() - ultimaTentativaPing >= INTERVALO_TENTATIVA_PING) {
+      // Mesmo se o servidor falhar, nao repetir a requisicao a cada ciclo.
+      ultimaTentativaPing = millis();
       avisarOnline();
     }
 
@@ -1417,12 +1370,57 @@ void setup() {
 
 
   // ==========================================================
-  // SPI + RC522
+  // SPI
   // ==========================================================
 
-  if (!inicializarLeitorRFID(false)) {
-    Serial.println("ATENCAO: o RC522 nao respondeu na inicializacao.");
-    Serial.println("O monitor tentara recuperar o leitor automaticamente.");
+  SPI.begin();
+
+
+  // ==========================================================
+  // RC522
+  // ==========================================================
+
+  rfid.PCD_Init();
+
+  delay(100);
+
+
+  rfid.PCD_SetAntennaGain(
+    MFRC522::RxGain_max
+  );
+
+
+  byte versao =
+    rfid.PCD_ReadRegister(
+      MFRC522::VersionReg
+    );
+
+
+  Serial.print(
+    "Versão RC522: 0x"
+  );
+
+  Serial.println(
+    versao,
+    HEX
+  );
+
+
+  if (
+    versao == 0x00
+    ||
+    versao == 0xFF
+  ) {
+
+    Serial.println(
+      "ATENÇÃO: RC522 não detectado corretamente."
+    );
+
+  } else {
+
+    Serial.println(
+      "RC522 detectado corretamente."
+    );
   }
 
 
@@ -1462,8 +1460,8 @@ void setup() {
 
 void loop() {
   // Nenhuma chamada HTTP, espera de Wi-Fi ou consulta ao servidor aqui.
-  // O monitor verifica a comunicacao SPI e recupera o RC522 se ele travar.
-  monitorarRC522();
+  // Assim, o RC522 continua sendo consultado mesmo quando o servidor demora.
+  verificarRecuperarRC522();
 
   if (!rfid.PICC_IsNewCardPresent()) {
     taskYIELD();
